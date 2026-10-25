@@ -7,6 +7,13 @@ function numericValue(state) {
   return Number.isFinite(value) ? value : null;
 }
 
+export function isBooleanState(state) {
+  const normalized = typeof state === 'string' ? state.trim().toLowerCase() : state;
+  return normalized === true || normalized === false
+    || normalized === 'on' || normalized === 'off'
+    || normalized === 'true' || normalized === 'false';
+}
+
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
@@ -87,7 +94,9 @@ export function decimateRanges(ranges, resolutionMs) {
 
 export function statePoint(state) {
   const time = Date.parse(state?.last_updated ?? state?.last_changed ?? '');
-  return Number.isFinite(time) ? { time, value: numericValue(state?.state) } : undefined;
+  return Number.isFinite(time)
+    ? { time, value: numericValue(state?.state), isBoolean: isBooleanState(state?.state) }
+    : undefined;
 }
 
 function normalizeCompactHistory(history, entityIds) {
@@ -96,6 +105,7 @@ function normalizeCompactHistory(history, entityIds) {
     return [entityId, states.map((state) => ({
       time: Number(state.lu ?? state.lc) * 1000,
       value: numericValue(state.s),
+      isBoolean: isBooleanState(state.s),
     })).filter((point) => Number.isFinite(point.time))];
   }));
 }
@@ -157,7 +167,7 @@ function supportsGraphStatistics(metadata) {
   return meanType !== 0 || metadata?.has_sum === true;
 }
 
-export async function fetchOptimizedGraphHistory(hass, entityIds, startTime, endTime, statisticsPeriod) {
+export async function fetchOptimizedGraphHistory(hass, entityIds, startTime, endTime, statisticsPeriod, rawEntityIds = []) {
   if (!statisticsPeriod) {
     return {
       history: await fetchGraphHistory(hass, entityIds, startTime, endTime),
@@ -178,7 +188,10 @@ export async function fetchOptimizedGraphHistory(hass, entityIds, startTime, end
   }
 
   const metadataById = new Map(metadata.map((entry) => [entry.statistic_id, entry]));
-  const statisticIds = entityIds.filter((entityId) => supportsGraphStatistics(metadataById.get(entityId)));
+  const rawEntityIdSet = new Set(rawEntityIds);
+  const statisticIds = entityIds.filter((entityId) => (
+    !rawEntityIdSet.has(entityId) && supportsGraphStatistics(metadataById.get(entityId))
+  ));
   const rawIds = entityIds.filter((entityId) => !statisticIds.includes(entityId));
   let statistics = { history: {}, ranges: {} };
   let rawHistory = {};

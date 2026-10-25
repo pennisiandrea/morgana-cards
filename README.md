@@ -567,6 +567,9 @@ trace, while a translucent min/max envelope preserves the recorded range.
 Entities without compatible statistics and failed or empty statistics requests
 fall back automatically to normal Recorder history. Zooming in or enlarging
 the card reloads finer data when the cached resolution is no longer sufficient.
+Boolean entities always retain raw transition history and render as step traces,
+so each state remains visible until its next recorded change, even when data
+optimization is enabled.
 Optimization defaults to `false`; in that mode the card always requests and
 draws normal raw history without reduction or a statistics envelope.
 

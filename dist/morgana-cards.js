@@ -5730,6 +5730,13 @@ function numericValue(state) {
   return Number.isFinite(value) ? value : null;
 }
 
+function isBooleanState$1(state) {
+  const normalized = typeof state === 'string' ? state.trim().toLowerCase() : state;
+  return normalized === true || normalized === false
+    || normalized === 'on' || normalized === 'off'
+    || normalized === 'true' || normalized === 'false';
+}
+
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
@@ -5810,7 +5817,9 @@ function decimateRanges(ranges, resolutionMs) {
 
 function statePoint(state) {
   const time = Date.parse(state?.last_updated ?? state?.last_changed ?? '');
-  return Number.isFinite(time) ? { time, value: numericValue(state?.state) } : undefined;
+  return Number.isFinite(time)
+    ? { time, value: numericValue(state?.state), isBoolean: isBooleanState$1(state?.state) }
+    : undefined;
 }
 
 function normalizeCompactHistory(history, entityIds) {
@@ -5819,6 +5828,7 @@ function normalizeCompactHistory(history, entityIds) {
     return [entityId, states.map((state) => ({
       time: Number(state.lu ?? state.lc) * 1000,
       value: numericValue(state.s),
+      isBoolean: isBooleanState$1(state.s),
     })).filter((point) => Number.isFinite(point.time))];
   }));
 }
@@ -5880,7 +5890,7 @@ function supportsGraphStatistics(metadata) {
   return meanType !== 0 || metadata?.has_sum === true;
 }
 
-async function fetchOptimizedGraphHistory(hass, entityIds, startTime, endTime, statisticsPeriod) {
+async function fetchOptimizedGraphHistory(hass, entityIds, startTime, endTime, statisticsPeriod, rawEntityIds = []) {
   if (!statisticsPeriod) {
     return {
       history: await fetchGraphHistory(hass, entityIds, startTime, endTime),
@@ -5901,7 +5911,10 @@ async function fetchOptimizedGraphHistory(hass, entityIds, startTime, endTime, s
   }
 
   const metadataById = new Map(metadata.map((entry) => [entry.statistic_id, entry]));
-  const statisticIds = entityIds.filter((entityId) => supportsGraphStatistics(metadataById.get(entityId)));
+  const rawEntityIdSet = new Set(rawEntityIds);
+  const statisticIds = entityIds.filter((entityId) => (
+    !rawEntityIdSet.has(entityId) && supportsGraphStatistics(metadataById.get(entityId))
+  ));
   const rawIds = entityIds.filter((entityId) => !statisticIds.includes(entityId));
   let statistics = { history: {}, ranges: {} };
   let rawHistory = {};
@@ -6411,6 +6424,11 @@ function clamp(value, minimum, maximum) {
   return Math.min(maximum, Math.max(minimum, value));
 }
 
+function isBooleanEntity(entityId, state) {
+  if (isBooleanState$1(state?.state)) return true;
+  return ['binary_sensor', 'input_boolean', 'switch'].includes(entityId.split('.')[0]);
+}
+
 function distributeLabels(entries, top, bottom, gap = 14) {
   if (!entries.length) return entries;
   const sorted = entries.map((entry) => ({ ...entry, labelY: clamp(entry.y, top, bottom) }))
@@ -6723,6 +6741,9 @@ class MoGraph extends i$2 {
     if (!this.hass || !this.config) return;
     const version = ++this._requestVersion;
     const entityIds = this.config.entities.map(({ entity }) => entity);
+    const booleanEntityIds = entityIds.filter((entityId) => (
+      isBooleanEntity(entityId, this.hass.states?.[entityId])
+    ));
     const startTime = this._viewStart - (this._durationMs * PREFETCH_WINDOWS);
     const endTime = Math.min(Date.now(), this._viewEnd + (this._durationMs * PREFETCH_WINDOWS));
     const statisticsPeriod = this._statisticsPeriod;
@@ -6739,11 +6760,15 @@ class MoGraph extends i$2 {
         startTime,
         endTime,
         statisticsPeriod?.period,
+        booleanEntityIds,
       );
       if (version !== this._requestVersion) return;
       this._history = Object.fromEntries(entityIds.map((entityId) => [
         entityId,
-        decimateMinMax(result.history[entityId] ?? [], resolutionMs),
+        decimateMinMax(
+          result.history[entityId] ?? [],
+          booleanEntityIds.includes(entityId) ? 0 : resolutionMs,
+        ),
       ]));
       this._statisticsRanges = Object.fromEntries(entityIds.map((entityId) => [
         entityId,
@@ -6902,12 +6927,15 @@ class MoGraph extends i$2 {
         points = [...points, { time: this._viewEnd, value: lastPoint.value }];
       }
       const cursorPoints = this._pointsAroundRange(points, this._viewStart, this._viewEnd);
+      const isBoolean = isBooleanEntity(entry.entity, this.hass?.states?.[entry.entity])
+        || cursorPoints.some((point) => point.isBoolean);
       const ranges = (this._statisticsRanges[entry.entity] ?? [])
         .filter((range) => range.time >= this._viewStart && range.time <= this._viewEnd);
       return {
         ...entry,
+        isBoolean,
         cursorPoints,
-        points: decimateMinMax(cursorPoints, renderResolutionMs),
+        points: isBoolean ? cursorPoints : decimateMinMax(cursorPoints, renderResolutionMs),
         ranges: decimateRanges(ranges, renderResolutionMs),
       };
     });
@@ -6933,10 +6961,11 @@ class MoGraph extends i$2 {
         startTime,
         now,
       );
-      history[entity] = decimateMinMax(
-        this._prunedPoints(points, startTime),
-        this._loadedResolutionMs ?? this._targetResolutionMs,
-      );
+      const prunedPoints = this._prunedPoints(points, startTime);
+      history[entity] = isBooleanEntity(entity, this.hass?.states?.[entity])
+        || prunedPoints.some((point) => point.isBoolean)
+        ? prunedPoints
+        : decimateMinMax(prunedPoints, this._loadedResolutionMs ?? this._targetResolutionMs);
       changed = true;
     }
     this._viewEnd = now;
@@ -7029,24 +7058,31 @@ class MoGraph extends i$2 {
     return parts.join(' ');
   }
 
-  _path(points, axis, layout) {
+  _path(points, axis, layout, step = false) {
     let drawing = false;
     return points.map((point) => {
-      if (point.value == null) return '';
-      const command = drawing ? 'L' : 'M';
+      if (point.value == null) {
+        if (step) drawing = false;
+        return '';
+      }
+      const x = this._x(point.time, layout).toFixed(2);
+      const y = this._y(point.value, axis, layout).toFixed(2);
+      const command = drawing ? (step ? `H${x} V${y}` : `L${x},${y}`) : `M${x},${y}`;
       drawing = true;
-      return `${command}${this._x(point.time, layout).toFixed(2)},${this._y(point.value, axis, layout).toFixed(2)}`;
+      return command;
     }).join(' ');
   }
 
-  _areaPath(points, axis, layout) {
+  _areaPath(points, axis, layout, step = false) {
     const numericPoints = points.filter((point) => point.value != null);
     if (numericPoints.length < 2) return '';
     const first = numericPoints[0];
     const last = numericPoints.at(-1);
     const line = numericPoints.map((point, index) => {
-      const command = index === 0 ? 'M' : 'L';
-      return `${command}${this._x(point.time, layout).toFixed(2)},${this._y(point.value, axis, layout).toFixed(2)}`;
+      const x = this._x(point.time, layout).toFixed(2);
+      const y = this._y(point.value, axis, layout).toFixed(2);
+      if (index === 0) return `M${x},${y}`;
+      return step ? `H${x} V${y}` : `L${x},${y}`;
     }).join(' ');
     return `${line} L${this._x(last.time, layout).toFixed(2)},${layout.bottom} L${this._x(first.time, layout).toFixed(2)},${layout.bottom} Z`;
   }
@@ -7063,13 +7099,14 @@ class MoGraph extends i$2 {
     return `${upper} ${lower} Z`;
   }
 
-  _pointAtTime(points, time) {
+  _pointAtTime(points, time, step = false) {
     let previous;
     for (const point of points) {
       if (point.value == null) continue;
       if (point.time === time) return point;
       if (point.time > time) {
         if (!previous) return undefined;
+        if (step) return { time, value: previous.value };
         const fraction = (time - previous.time) / (point.time - previous.time);
         return {
           time,
@@ -7148,7 +7185,7 @@ class MoGraph extends i$2 {
     if (!Number.isFinite(this._cursorTime)) return A;
     const x = this._x(this._cursorTime, layout);
     const entries = series.map((entry) => {
-      const point = this._pointAtTime(entry.cursorPoints, this._cursorTime);
+      const point = this._pointAtTime(entry.cursorPoints, this._cursorTime, entry.isBoolean);
       if (!point) return undefined;
       const axis = this._axisFor(entry);
       const y = this._y(point.value, axis, layout);
@@ -7181,7 +7218,7 @@ class MoGraph extends i$2 {
     const layout = this._layout;
     const series = this._displaySeries(layout);
     const hasData = series.some((entry) =>
-      this._pointAtTime(entry.cursorPoints, this._viewStart)
+      this._pointAtTime(entry.cursorPoints, this._viewStart, entry.isBoolean)
       || entry.cursorPoints.some((point) =>
         point.time >= this._viewStart && point.time <= this._viewEnd && point.value != null
       )
@@ -7206,7 +7243,7 @@ class MoGraph extends i$2 {
           ${series.filter((entry) => entry.fill).map((entry) => w`
             <path
               class="series-area"
-              d=${this._areaPath(entry.points, this._axisFor(entry), layout)}
+              d=${this._areaPath(entry.points, this._axisFor(entry), layout, entry.isBoolean)}
               fill=${entry.color}
             ></path>
           `)}
@@ -7215,7 +7252,7 @@ class MoGraph extends i$2 {
             return w`
               <path
                 class="series-line"
-                d=${this._path(entry.points, axis, layout)}
+                d=${this._path(entry.points, axis, layout, entry.isBoolean)}
                 stroke=${entry.color}
                 stroke-width=${entry.line_width}
                 stroke-dasharray=${entry.line_style === 'dashed' ? '8 6' : A}

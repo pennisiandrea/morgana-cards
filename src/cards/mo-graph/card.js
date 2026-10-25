@@ -6,6 +6,7 @@ import {
   decimateMinMax,
   decimateRanges,
   fetchOptimizedGraphHistory,
+  isBooleanState,
   mergeCurrentState,
   statePoint,
 } from './history.js';
@@ -25,6 +26,11 @@ let graphId = 0;
 
 function clamp(value, minimum, maximum) {
   return Math.min(maximum, Math.max(minimum, value));
+}
+
+function isBooleanEntity(entityId, state) {
+  if (isBooleanState(state?.state)) return true;
+  return ['binary_sensor', 'input_boolean', 'switch'].includes(entityId.split('.')[0]);
 }
 
 function distributeLabels(entries, top, bottom, gap = 14) {
@@ -339,6 +345,9 @@ export class MoGraph extends LitElement {
     if (!this.hass || !this.config) return;
     const version = ++this._requestVersion;
     const entityIds = this.config.entities.map(({ entity }) => entity);
+    const booleanEntityIds = entityIds.filter((entityId) => (
+      isBooleanEntity(entityId, this.hass.states?.[entityId])
+    ));
     const startTime = this._viewStart - (this._durationMs * PREFETCH_WINDOWS);
     const endTime = Math.min(Date.now(), this._viewEnd + (this._durationMs * PREFETCH_WINDOWS));
     const statisticsPeriod = this._statisticsPeriod;
@@ -355,11 +364,15 @@ export class MoGraph extends LitElement {
         startTime,
         endTime,
         statisticsPeriod?.period,
+        booleanEntityIds,
       );
       if (version !== this._requestVersion) return;
       this._history = Object.fromEntries(entityIds.map((entityId) => [
         entityId,
-        decimateMinMax(result.history[entityId] ?? [], resolutionMs),
+        decimateMinMax(
+          result.history[entityId] ?? [],
+          booleanEntityIds.includes(entityId) ? 0 : resolutionMs,
+        ),
       ]));
       this._statisticsRanges = Object.fromEntries(entityIds.map((entityId) => [
         entityId,
@@ -518,12 +531,15 @@ export class MoGraph extends LitElement {
         points = [...points, { time: this._viewEnd, value: lastPoint.value }];
       }
       const cursorPoints = this._pointsAroundRange(points, this._viewStart, this._viewEnd);
+      const isBoolean = isBooleanEntity(entry.entity, this.hass?.states?.[entry.entity])
+        || cursorPoints.some((point) => point.isBoolean);
       const ranges = (this._statisticsRanges[entry.entity] ?? [])
         .filter((range) => range.time >= this._viewStart && range.time <= this._viewEnd);
       return {
         ...entry,
+        isBoolean,
         cursorPoints,
-        points: decimateMinMax(cursorPoints, renderResolutionMs),
+        points: isBoolean ? cursorPoints : decimateMinMax(cursorPoints, renderResolutionMs),
         ranges: decimateRanges(ranges, renderResolutionMs),
       };
     });
@@ -549,10 +565,11 @@ export class MoGraph extends LitElement {
         startTime,
         now,
       );
-      history[entity] = decimateMinMax(
-        this._prunedPoints(points, startTime),
-        this._loadedResolutionMs ?? this._targetResolutionMs,
-      );
+      const prunedPoints = this._prunedPoints(points, startTime);
+      history[entity] = isBooleanEntity(entity, this.hass?.states?.[entity])
+        || prunedPoints.some((point) => point.isBoolean)
+        ? prunedPoints
+        : decimateMinMax(prunedPoints, this._loadedResolutionMs ?? this._targetResolutionMs);
       changed = true;
     }
     this._viewEnd = now;
@@ -645,24 +662,31 @@ export class MoGraph extends LitElement {
     return parts.join(' ');
   }
 
-  _path(points, axis, layout) {
+  _path(points, axis, layout, step = false) {
     let drawing = false;
     return points.map((point) => {
-      if (point.value == null) return '';
-      const command = drawing ? 'L' : 'M';
+      if (point.value == null) {
+        if (step) drawing = false;
+        return '';
+      }
+      const x = this._x(point.time, layout).toFixed(2);
+      const y = this._y(point.value, axis, layout).toFixed(2);
+      const command = drawing ? (step ? `H${x} V${y}` : `L${x},${y}`) : `M${x},${y}`;
       drawing = true;
-      return `${command}${this._x(point.time, layout).toFixed(2)},${this._y(point.value, axis, layout).toFixed(2)}`;
+      return command;
     }).join(' ');
   }
 
-  _areaPath(points, axis, layout) {
+  _areaPath(points, axis, layout, step = false) {
     const numericPoints = points.filter((point) => point.value != null);
     if (numericPoints.length < 2) return '';
     const first = numericPoints[0];
     const last = numericPoints.at(-1);
     const line = numericPoints.map((point, index) => {
-      const command = index === 0 ? 'M' : 'L';
-      return `${command}${this._x(point.time, layout).toFixed(2)},${this._y(point.value, axis, layout).toFixed(2)}`;
+      const x = this._x(point.time, layout).toFixed(2);
+      const y = this._y(point.value, axis, layout).toFixed(2);
+      if (index === 0) return `M${x},${y}`;
+      return step ? `H${x} V${y}` : `L${x},${y}`;
     }).join(' ');
     return `${line} L${this._x(last.time, layout).toFixed(2)},${layout.bottom} L${this._x(first.time, layout).toFixed(2)},${layout.bottom} Z`;
   }
@@ -679,13 +703,14 @@ export class MoGraph extends LitElement {
     return `${upper} ${lower} Z`;
   }
 
-  _pointAtTime(points, time) {
+  _pointAtTime(points, time, step = false) {
     let previous;
     for (const point of points) {
       if (point.value == null) continue;
       if (point.time === time) return point;
       if (point.time > time) {
         if (!previous) return undefined;
+        if (step) return { time, value: previous.value };
         const fraction = (time - previous.time) / (point.time - previous.time);
         return {
           time,
@@ -764,7 +789,7 @@ export class MoGraph extends LitElement {
     if (!Number.isFinite(this._cursorTime)) return nothing;
     const x = this._x(this._cursorTime, layout);
     const entries = series.map((entry) => {
-      const point = this._pointAtTime(entry.cursorPoints, this._cursorTime);
+      const point = this._pointAtTime(entry.cursorPoints, this._cursorTime, entry.isBoolean);
       if (!point) return undefined;
       const axis = this._axisFor(entry);
       const y = this._y(point.value, axis, layout);
@@ -797,7 +822,7 @@ export class MoGraph extends LitElement {
     const layout = this._layout;
     const series = this._displaySeries(layout);
     const hasData = series.some((entry) =>
-      this._pointAtTime(entry.cursorPoints, this._viewStart)
+      this._pointAtTime(entry.cursorPoints, this._viewStart, entry.isBoolean)
       || entry.cursorPoints.some((point) =>
         point.time >= this._viewStart && point.time <= this._viewEnd && point.value != null
       )
@@ -822,7 +847,7 @@ export class MoGraph extends LitElement {
           ${series.filter((entry) => entry.fill).map((entry) => svg`
             <path
               class="series-area"
-              d=${this._areaPath(entry.points, this._axisFor(entry), layout)}
+              d=${this._areaPath(entry.points, this._axisFor(entry), layout, entry.isBoolean)}
               fill=${entry.color}
             ></path>
           `)}
@@ -831,7 +856,7 @@ export class MoGraph extends LitElement {
             return svg`
               <path
                 class="series-line"
-                d=${this._path(entry.points, axis, layout)}
+                d=${this._path(entry.points, axis, layout, entry.isBoolean)}
                 stroke=${entry.color}
                 stroke-width=${entry.line_width}
                 stroke-dasharray=${entry.line_style === 'dashed' ? '8 6' : nothing}
