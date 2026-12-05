@@ -1,5 +1,5 @@
 import { html } from 'lit';
-import { getClimateState, getTargetTemperature } from './logic.js';
+import { getClimateState, getTargetTemperature, getTemperatureStep } from './logic.js';
 
 function formatTemperature(value, unit) {
   if (value == null) return `-- ${unit}`;
@@ -51,6 +51,7 @@ export function renderClimate(card) {
   const controlState = getControlState(state);
   const stateIcon = STATE_ICONS[controlState] ?? 'mdi:alert';
   const setpointHidden = controlState === 'off';
+  const step = getTemperatureStep(card);
   const disabled = card.isDisabled || !Number.isFinite(targetTemperature) ||
     setpointHidden || (!card.preview && (!state || state.state === 'unavailable'));
 
@@ -67,7 +68,7 @@ export function renderClimate(card) {
             data-direction="-1"
             ?disabled=${disabled}
             @click=${card._activate}
-            aria-label="Decrease target temperature by 0.1 degrees"
+            aria-label=${`Decrease target temperature by ${step} degrees`}
           >−</button>
           <output class="climate-target-value" aria-live="polite">
             ${formatTemperature(targetTemperature, unit)}
@@ -78,7 +79,7 @@ export function renderClimate(card) {
             data-direction="1"
             ?disabled=${disabled}
             @click=${card._activate}
-            aria-label="Increase target temperature by 0.1 degrees"
+            aria-label=${`Increase target temperature by ${step} degrees`}
           >+</button>
         </div>
       </div>

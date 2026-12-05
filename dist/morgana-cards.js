@@ -777,6 +777,36 @@ const pushbuttonStyle = i$5`
 
 const TEMPERATURE_STEP = 0.1;
 
+function validateClimateConfig(config) {
+
+  if (config.mode !== 'climate') return;
+
+  if (config.step != null) {
+
+    const step = Number(config.step);
+    if (!Number.isFinite(step) || step <= 0) {
+      throw new Error('mo-control step must be a positive number.');
+    }
+  }
+}
+
+function getTemperatureStep(card) {
+
+  const step = Number(card.config?.step);
+  return Number.isFinite(step) && step > 0 ? step : TEMPERATURE_STEP;
+}
+
+function stepPrecision(step) {
+
+  let precision = 0;
+  let scaled = step;
+  while (precision < 10 && !Number.isInteger(scaled)) {
+    scaled *= 10;
+    precision += 1;
+  }
+  return precision;
+}
+
 function getClimateState(card) {
   return card.hass?.states?.[card.config?.entity];
 }
@@ -801,7 +831,9 @@ function adjustTemperature(card, event) {
   const attributes = getClimateState(card)?.attributes ?? {};
   const minimum = attributes.min_temp == null ? undefined : Number(attributes.min_temp);
   const maximum = attributes.max_temp == null ? undefined : Number(attributes.max_temp);
-  let temperature = Math.round((currentTarget + direction * TEMPERATURE_STEP) * 10) / 10;
+  const step = getTemperatureStep(card);
+  const factor = 10 ** stepPrecision(step);
+  let temperature = Math.round((currentTarget + direction * step) * factor) / factor;
 
   if (Number.isFinite(minimum)) temperature = Math.max(minimum, temperature);
   if (Number.isFinite(maximum)) temperature = Math.min(maximum, temperature);
@@ -869,6 +901,7 @@ function renderClimate(card) {
   const controlState = getControlState(state);
   const stateIcon = STATE_ICONS[controlState] ?? 'mdi:alert';
   const setpointHidden = controlState === 'off';
+  const step = getTemperatureStep(card);
   const disabled = card.isDisabled || !Number.isFinite(targetTemperature) ||
     setpointHidden || (!card.preview && (!state || state.state === 'unavailable'));
 
@@ -885,7 +918,7 @@ function renderClimate(card) {
             data-direction="-1"
             ?disabled=${disabled}
             @click=${card._activate}
-            aria-label="Decrease target temperature by 0.1 degrees"
+            aria-label=${`Decrease target temperature by ${step} degrees`}
           >−</button>
           <output class="climate-target-value" aria-live="polite">
             ${formatTemperature(targetTemperature, unit)}
@@ -896,7 +929,7 @@ function renderClimate(card) {
             data-direction="1"
             ?disabled=${disabled}
             @click=${card._activate}
-            aria-label="Increase target temperature by 0.1 degrees"
+            aria-label=${`Increase target temperature by ${step} degrees`}
           >+</button>
         </div>
       </div>
@@ -1566,6 +1599,7 @@ const modeStyles = [
 ];
 
 function validateModeConfig(config) {
+  validateClimateConfig(config);
   validateTimerConfig(config);
 }
 
@@ -2181,6 +2215,19 @@ class MoControlCard extends i$2 {
         },
 
         {
+          name: 'step',
+          default: 0.1,
+          selector: {
+            number: {
+              min: 0.1,
+              max: 10,
+              step: 0.1,
+              mode: 'box',
+            },
+          },
+        },
+
+        {
           name: 'disable',
           selector: {
             object: {},
@@ -2229,6 +2276,9 @@ class MoControlCard extends i$2 {
           case 'timer_durations':
             return 'Timer durations';
 
+          case 'step':
+            return 'Step';
+
           case 'disable':
             return 'Disable';
 
@@ -2259,6 +2309,10 @@ class MoControlCard extends i$2 {
 
         if (schema.name === 'timer_durations') {
           return 'Timer mode options as a list of positive seconds or HH:MM:SS values.';
+        }
+
+        if (schema.name === 'step') {
+          return 'Climate mode temperature change applied by each −/+ click.';
         }
 
         if (schema.name === 'active_color') {

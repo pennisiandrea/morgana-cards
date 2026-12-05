@@ -774,8 +774,8 @@ modes/climate/
 
 It requires a `climate` entity and displays `current_temperature` as measured
 feedback and `temperature` as the target setpoint. Separate decrement and
-increment buttons change the target by exactly `0.1` degrees through
-`climate.set_temperature`; `min_temp` and `max_temp` constrain the requested
+increment buttons change the target by the configured `step` (default `0.1`)
+degrees through `climate.set_temperature`; `min_temp` and `max_temp` constrain the requested
 value when supplied by the entity. An icon beside the setpoint represents the
 current `hvac_action`, falling back to the entity's HVAC mode when necessary.
 When the HVAC mode is `off`, the setpoint value and its adjustment buttons are

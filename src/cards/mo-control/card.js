@@ -329,6 +329,19 @@ export class MoControlCard extends LitElement {
         },
 
         {
+          name: 'step',
+          default: 0.1,
+          selector: {
+            number: {
+              min: 0.1,
+              max: 10,
+              step: 0.1,
+              mode: 'box',
+            },
+          },
+        },
+
+        {
           name: 'disable',
           selector: {
             object: {},
@@ -377,6 +390,9 @@ export class MoControlCard extends LitElement {
           case 'timer_durations':
             return 'Timer durations';
 
+          case 'step':
+            return 'Step';
+
           case 'disable':
             return 'Disable';
 
@@ -407,6 +423,10 @@ export class MoControlCard extends LitElement {
 
         if (schema.name === 'timer_durations') {
           return 'Timer mode options as a list of positive seconds or HH:MM:SS values.';
+        }
+
+        if (schema.name === 'step') {
+          return 'Climate mode temperature change applied by each −/+ click.';
         }
 
         if (schema.name === 'active_color') {

@@ -79,6 +79,7 @@ active_color: "#FFC107"
 | `button_icon` | Material Design icon | None | Icon inside a `pushbutton`. |
 | `switch_entity` | `automation`, `input_boolean`, or `switch` entity ID | None | Required by timer mode; controlled by its right-hand switch. |
 | `timer_durations` | Non-empty array of positive seconds or `HH:MM:SS` strings | 1 minute; 2–16 every 2 minutes; 20–60 every 10 minutes; 90–300 every 30 minutes | Duration choices shown by timer mode. |
+| `step` | Positive number | `0.1` | Temperature change applied by each `−`/`+` click in climate mode. |
 | `disable` | Object described below | None | Makes only the control non-interactive. |
 | `invisibility` | Object described below | None | Hides the whole card when its condition is true. |
 
@@ -113,7 +114,8 @@ disable:
 ```
 
 Climate mode displays current and target temperatures. Its `−` and `+` buttons
-call `climate.set_temperature` in 0.1-degree steps, limited by the entity's
+call `climate.set_temperature`, changing the target by `step` degrees (`0.1` by
+default), limited by the entity's
 `min_temp` and `max_temp` attributes. The state icon is `mdi:radiator-off` when the
 entity is off and `mdi:alert` when it is unavailable or unknown. In `heat` or
 `cool` mode it follows `hvac_action`: `mdi:fire` while heating,

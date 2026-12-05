@@ -7,7 +7,7 @@ import { press as pressPushbutton } from './pushbutton/logic.js';
 import { pushbuttonStyle } from './pushbutton/style.js';
 
 import { renderClimate } from './climate/template.js';
-import { adjustTemperature } from './climate/logic.js';
+import { adjustTemperature, validateClimateConfig } from './climate/logic.js';
 import { climateStyle } from './climate/style.js';
 
 import { renderSelect } from './select/template.js';
@@ -37,6 +37,7 @@ export const modeStyles = [
 ];
 
 export function validateModeConfig(config) {
+  validateClimateConfig(config);
   validateTimerConfig(config);
 }
 
